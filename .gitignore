@@ -1,0 +1,7 @@
+.theos/
+.check/
+dist/
+packages/
+.debhelper/
+Tools/__pycache__/
+*.py[cod]

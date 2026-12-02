@@ -1,0 +1,45 @@
+name: Build BigTimeFont
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned RootHide Theos and SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install ldid dpkg
+          git clone --no-checkout https://github.com/roothide/theos.git "$RUNNER_TEMP/theos"
+          git -C "$RUNNER_TEMP/theos" checkout 958fea4f779943505b15b93c88bb4db8d97b346d
+          git -C "$RUNNER_TEMP/theos" submodule update --init --recursive --depth 1
+          test -f "$RUNNER_TEMP/theos/vendor/dm.pl/dm.pl"
+          test -f "$RUNNER_TEMP/theos/vendor/mod/roothide/package/deb.mk"
+          git clone --filter=blob:none --no-checkout https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout init --cone
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          git -C "$RUNNER_TEMP/sdks" checkout 0222fd5413cf4b9af096f37b4621afa2688572f7
+          mkdir -p "$RUNNER_TEMP/theos/sdks"
+          ln -s "$RUNNER_TEMP/sdks/iPhoneOS16.5.sdk" "$RUNNER_TEMP/theos/sdks/iPhoneOS16.5.sdk"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/theos/bin" >> "$GITHUB_PATH"
+      - name: Check standalone system-font tweak source
+        run: |
+          python3 Tools/check.py
+          python3 Tools/test-verifier.py
+      - name: Build and verify separate arm64 and arm64e packages
+        shell: bash
+        run: bash Tools/build-packages.sh
+      - name: Record package hashes
+        run: shasum -a 256 dist/*.deb | tee dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BigTimeFont-debs
+          path: dist/*
+          if-no-files-found: error
