@@ -66,6 +66,16 @@ require('axis[@"id"]' not in axis_loop, "raw CoreText axis must not use serializ
 require('dylibs = sorted(dynamic.glob("*.dylib"))' in verify,
         "package verification must initialize its dylib collection")
 require("Author: Ning&Axs" in package, "preserve the original author attribution")
+root_filter = ROOT / "BigTimeFont.plist"
+layout_filter = ROOT / "layout/Library/MobileSubstrate/DynamicLibraries/BigTimeFont.plist"
+require(root_filter.is_file(), "Theos requires BigTimeFont.plist at project root for tweak staging")
+require(root_filter.read_bytes() == layout_filter.read_bytes(),
+        "root tweak filter must match the installed layout filter")
+with root_filter.open("rb") as stream:
+    root_filter_data = plistlib.load(stream)
+require(root_filter_data.get("Filter", {}).get("Bundles") == ["com.apple.springboard"],
+        "root tweak filter must target only SpringBoard")
+
 for rel in ("layout/Library/MobileSubstrate/DynamicLibraries/BigTimeFont.plist",
             "layout/Library/PreferenceLoader/Preferences/BigTimeFontPrefs.plist"):
     with (ROOT / rel).open("rb") as stream:
