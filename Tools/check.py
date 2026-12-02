@@ -23,6 +23,16 @@ require("AxsAdjustedFont" in source and "fontWithDescriptor" in source,
         "font adjustment must keep UIKit's original font descriptor")
 require("AxsApplyBaseFont" in source and "kBaseFontKey" in source,
         "base-font tracking must prevent cumulative scaling")
+require("AxsInstallTimeHostHooks" in source and "AxsInstallTimeHostHooks();" in source,
+        "lock-screen host lifecycle hooks must be installed during SpringBoard initialization")
+require('"CSProminentTimeView"' in source and '"SBFLockScreenDateView"' in source and
+        "AxsApplyLabelsInTimeHost" in source,
+        "host scans must cover the observed modern and legacy lock-screen time containers")
+require('objc_getClass("_UIAnimatingLabel")' in source and
+        "AxsIsSupportedClockLabel" in source and "clock-label-match" in source,
+        "private animated clock labels must be explicitly recognized and diagnosable")
+require("gOrigViewDidMoveToWindow" not in source and 'objc_getClass("UIView")' not in source,
+        "do not hook didMoveToWindow globally across all SpringBoard views")
 require("BigTimeFont.DiscoveredAxes" in controller,
         "settings must read runtime-discovered axes")
 require("AxsClockGlassView" not in source and "AxsClockBackdropView" not in source,

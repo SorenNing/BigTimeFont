@@ -56,13 +56,13 @@ class VerifierTests(unittest.TestCase):
         # Fake only extraction/signing boundaries. Exercise the real verifier's
         # path discovery, metadata checks and required-file checks.
         with tempfile.TemporaryDirectory() as tmp:
-            deb = Path(tmp) / "com.ning.bigtimefont_0.1.0-3_iphoneos-arm64.deb"
+            deb = Path(tmp) / "com.ning.bigtimefont_0.1.0-4_iphoneos-arm64.deb"
             def fake_command(args, **kwargs):
                 class Result:
                     stdout = ""
                 result = Result()
                 if args[:2] == ["dpkg-deb", "-f"]:
-                    result.stdout = {"Architecture": "iphoneos-arm64", "Package": "com.ning.bigtimefont", "Version": "0.1.0-3"}[args[-1]]
+                    result.stdout = {"Architecture": "iphoneos-arm64", "Package": "com.ning.bigtimefont", "Version": "0.1.0-4"}[args[-1]]
                 elif args[:2] == ["dpkg-deb", "-x"]:
                     root = Path(args[-1]) / "var/jb/Library"
                     dynamic = root / "MobileSubstrate/DynamicLibraries"
@@ -83,7 +83,7 @@ class VerifierTests(unittest.TestCase):
                  patch.object(v, "verify_macho") as macho, \
                  patch.object(v, "verify_filters") as filters:
                 self.assertEqual(v.verify_package(deb, "iphoneos-arm64", 0, "rootless", Path("var/jb")),
-                                 ("com.ning.bigtimefont", "0.1.0-3"))
+                                 ("com.ning.bigtimefont", "0.1.0-4"))
                 self.assertEqual(macho.call_count, 2)
                 filters.assert_called_once()
 

@@ -14,7 +14,9 @@ static const void *kBaseFontKey = &kBaseFontKey;
 static const void *kAppliedFontKey = &kAppliedFontKey;
 static const void *kBaseAttributedTextKey = &kBaseAttributedTextKey;
 static const void *kAppliedAttributedTextKey = &kAppliedAttributedTextKey;
-static NSHashTable<UILabel *> *gClockLabels;
+static const void *kLoggedClockLabelKey = &kLoggedClockLabelKey;
+static const void *kLastHostScanKey = &kLastHostScanKey;
+static NSHashTable<UIView *> *gClockLabels;
 static IMP gOrigLabelSetFont;
 static IMP gOrigAnimatingSetFont;
 static IMP gOrigLabelSetAttributedText;
@@ -22,11 +24,16 @@ static IMP gOrigAnimatingSetAttributedText;
 static IMP gOrigLabelSetText;
 static IMP gOrigAnimatingSetText;
 static __thread NSUInteger gFontMutationDepth;
-static IMP gOrigViewDidMoveToWindow;
 static IMP gOrigAnimatingDidMoveToWindow;
+static IMP gOrigProminentTimeDidMoveToWindow;
+static IMP gOrigProminentTimeLayoutSubviews;
+static IMP gOrigLockScreenDateDidMoveToWindow;
+static IMP gOrigLockScreenDateLayoutSubviews;
+static __thread BOOL gScanningTimeHost;
 
 static void AxsHandleSetFont(id self, SEL cmd, UIFont *font, IMP original);
 static void AxsReloadTrackedLabels(void);
+static void AxsApplyLabelsInTimeHost(UIView *host);
 
 static id AxsRead(NSString *key) {
     return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
@@ -41,21 +48,56 @@ static CGFloat AxsSizeScale(void) {
 }
 
 static BOOL AxsIsClockLabel(UIView *view) {
-    if (![view isKindOfClass:[UILabel class]]) return NO;
+    if (!view) return NO;
+    Class animating = objc_getClass("_UIAnimatingLabel");
+    BOOL isAnimatingLabel = animating && [view isKindOfClass:animating];
+    BOOL isStandardLabel = [view isKindOfClass:[UILabel class]];
+    if (!isAnimatingLabel && !isStandardLabel) return NO;
+
+    BOOL isTimeLabelContext = NO;
     for (UIView *cursor = view; cursor; cursor = cursor.superview) {
         for (Class cls = object_getClass(cursor); cls; cls = class_getSuperclass(cls)) {
             NSString *name = NSStringFromClass(cls);
-            if ([name isEqualToString:@"CSProminentTimeView"]) return YES;
+            if ([name isEqualToString:@"CSProminentTimeView"]) isTimeLabelContext = YES;
             if ([name isEqualToString:@"SBFLockScreenDateView"]) {
                 Ivar timeIvar = class_getInstanceVariable(object_getClass(cursor), "_timeLabel");
-                if (!timeIvar) return NO;
-                id timeLabel = object_getIvar(cursor, timeIvar);
-                return [timeLabel isKindOfClass:[UIView class]] &&
-                    (view == timeLabel || [view isDescendantOfView:(UIView *)timeLabel]);
+                if (timeIvar) {
+                    id timeLabel = object_getIvar(cursor, timeIvar);
+                    if ([timeLabel isKindOfClass:[UIView class]] &&
+                        (view == timeLabel || [view isDescendantOfView:(UIView *)timeLabel]))
+                        isTimeLabelContext = YES;
+                }
             }
         }
     }
-    return NO;
+
+    BOOL accepted = isTimeLabelContext && (isAnimatingLabel || isStandardLabel);
+    if (accepted && !objc_getAssociatedObject(view, kLoggedClockLabelKey)) {
+        objc_setAssociatedObject(view, kLoggedClockLabelKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSLog(@"[BigTimeFont] clock-label-match class=%@ superclass=%@ window=%@ frame=%@",
+              NSStringFromClass(object_getClass(view)),
+              NSStringFromClass(class_getSuperclass(object_getClass(view))),
+              view.window ? @"yes" : @"no", NSStringFromCGRect(view.frame));
+    }
+    return accepted;
+}
+
+static BOOL AxsIsSupportedClockLabel(UIView *view) {
+    if (!view) return NO;
+    Class label = objc_getClass("UILabel");
+    Class animating = objc_getClass("_UIAnimatingLabel");
+    return (label && [view isKindOfClass:label]) ||
+           (animating && [view isKindOfClass:animating]);
+}
+
+static UIFont *AxsViewFont(UIView *view) {
+    if (![view respondsToSelector:@selector(font)]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(view, @selector(font));
+}
+
+static NSAttributedString *AxsViewAttributedText(UIView *view) {
+    if (![view respondsToSelector:@selector(attributedText)]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(view, @selector(attributedText));
 }
 
 static NSString *AxsAxisPreferenceKey(NSNumber *identifier) {
@@ -163,14 +205,14 @@ static UIFont *AxsAdjustedFont(UIFont *base) {
     return [UIFont fontWithDescriptor:descriptor size:size];
 }
 
-static IMP AxsOriginalForLabel(UILabel *label) {
+static IMP AxsOriginalForLabel(UIView *label) {
     Class animating = objc_getClass("_UIAnimatingLabel");
     if (animating && [label isKindOfClass:animating] && gOrigAnimatingSetFont)
         return gOrigAnimatingSetFont;
     return gOrigLabelSetFont;
 }
 
-static void AxsApplyBaseFont(UILabel *label, UIFont *base, IMP original) {
+static void AxsApplyBaseFont(UIView *label, UIFont *base, IMP original) {
     if (!label || !base || !original || !AxsIsClockLabel(label)) return;
     objc_setAssociatedObject(label, kBaseFontKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIFont *adjusted = AxsAdjustedFont(base);
@@ -212,11 +254,11 @@ static IMP AxsOriginalAttributedForLabel(UILabel *label) {
     return gOrigLabelSetAttributedText;
 }
 
-static void AxsApplyBaseAttributedText(UILabel *label, NSAttributedString *base, IMP original) {
+static void AxsApplyBaseAttributedText(UIView *label, NSAttributedString *base, IMP original) {
     if (!label || !base || !original || !AxsIsClockLabel(label)) return;
     objc_setAssociatedObject(label, kBaseAttributedTextKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSMutableAttributedString *adjusted = [base mutableCopy];
-    UIFont *fallbackFont = objc_getAssociatedObject(label, kBaseFontKey) ?: label.font;
+    UIFont *fallbackFont = objc_getAssociatedObject(label, kBaseFontKey) ?: AxsViewFont(label);
     if (!objc_getAssociatedObject(label, kBaseFontKey) && fallbackFont)
         objc_setAssociatedObject(label, kBaseFontKey, fallbackFont, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSRange full = NSMakeRange(0, base.length);
@@ -239,22 +281,23 @@ static void AxsApplyBaseAttributedText(UILabel *label, NSAttributedString *base,
     [gClockLabels addObject:label];
 }
 
-static void AxsClearAttributedState(UILabel *label) {
+static void AxsClearAttributedState(UIView *label) {
     objc_setAssociatedObject(label, kBaseAttributedTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(label, kAppliedAttributedTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void AxsHandleSetAttributedText(id self, SEL cmd, NSAttributedString *text, IMP original) {
+    UIView *view = (UIView *)self;
     if (!original) return;
-    if (gFontMutationDepth || !text || !AxsIsClockLabel((UIView *)self)) {
-        if (!gFontMutationDepth && !text) AxsClearAttributedState((UILabel *)self);
+    if (gFontMutationDepth || !text || !AxsIsClockLabel(view)) {
+        if (!gFontMutationDepth && !text) AxsClearAttributedState(view);
         ((void (*)(id, SEL, id))original)(self, cmd, text);
         return;
     }
     NSAttributedString *applied = objc_getAssociatedObject(self, kAppliedAttributedTextKey);
     NSAttributedString *base = [text isEqualToAttributedString:applied]
         ? objc_getAssociatedObject(self, kBaseAttributedTextKey) : text;
-    AxsApplyBaseAttributedText((UILabel *)self, base ?: text, original);
+    AxsApplyBaseAttributedText(view, base ?: text, original);
 }
 
 static void AxsLabelSetAttributedText(id self, SEL cmd, NSAttributedString *text) {
@@ -269,7 +312,7 @@ static void AxsAnimatingLabelSetAttributedText(id self, SEL cmd, NSAttributedStr
 static void AxsHandleSetText(id self, SEL cmd, NSString *text, IMP original) {
     if (!original) return;
     if (!gFontMutationDepth && AxsIsClockLabel((UIView *)self))
-        AxsClearAttributedState((UILabel *)self);
+        AxsClearAttributedState((UIView *)self);
     ((void (*)(id, SEL, id))original)(self, cmd, text);
 }
 
@@ -281,39 +324,108 @@ static void AxsAnimatingLabelSetText(id self, SEL cmd, NSString *text) {
     AxsHandleSetText(self, cmd, text, gOrigAnimatingSetText ?: gOrigLabelSetText);
 }
 
-static void AxsApplyCurrentFont(UILabel *label) {
+static void AxsApplyCurrentFont(UIView *label) {
     if (gFontMutationDepth || !AxsIsClockLabel(label)) return;
-    NSAttributedString *current = label.attributedText;
+    NSAttributedString *current = AxsViewAttributedText(label);
     NSAttributedString *baseText = objc_getAssociatedObject(label, kBaseAttributedTextKey);
     NSAttributedString *applied = objc_getAssociatedObject(label, kAppliedAttributedTextKey);
-    IMP originalAttributed = AxsOriginalAttributedForLabel(label);
+    IMP originalAttributed = AxsOriginalAttributedForLabel((UILabel *)label);
     if (current.length && originalAttributed) {
         if (!baseText || ![current isEqualToAttributedString:applied]) baseText = current;
-        if (!objc_getAssociatedObject(label, kBaseFontKey) && label.font)
-            objc_setAssociatedObject(label, kBaseFontKey, label.font, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIFont *font = AxsViewFont(label);
+        if (!objc_getAssociatedObject(label, kBaseFontKey) && font)
+            objc_setAssociatedObject(label, kBaseFontKey, font, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         AxsApplyBaseAttributedText(label, baseText, originalAttributed);
         return;
     }
     UIFont *base = objc_getAssociatedObject(label, kBaseFontKey);
-    if (!base) base = label.font;
-    AxsApplyBaseFont(label, base, AxsOriginalForLabel(label));
+    if (!base) base = AxsViewFont(label);
+    AxsApplyBaseFont(label, base, AxsOriginalForLabel((UILabel *)label));
 }
 
-static void AxsViewDidMoveToWindow(id self, SEL cmd) {
-    if (gOrigViewDidMoveToWindow) ((void (*)(id, SEL))gOrigViewDidMoveToWindow)(self, cmd);
-    if ([self isKindOfClass:[UILabel class]]) AxsApplyCurrentFont((UILabel *)self);
+static void AxsVisitTimeHost(UIView *view) {
+    if (!view) return;
+    if (AxsIsSupportedClockLabel(view) && AxsIsClockLabel(view))
+        AxsApplyCurrentFont(view);
+    for (UIView *child in [view.subviews copy]) AxsVisitTimeHost(child);
+}
+
+static void AxsApplyLabelsInTimeHost(UIView *host) {
+    if (!host || gScanningTimeHost) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *last = objc_getAssociatedObject(host, kLastHostScanKey);
+    if (last && now - last.doubleValue < 0.10) return;
+    objc_setAssociatedObject(host, kLastHostScanKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gScanningTimeHost = YES;
+    AxsVisitTimeHost(host);
+    gScanningTimeHost = NO;
+}
+
+static void AxsProminentTimeDidMoveToWindow(id self, SEL cmd) {
+    if (gOrigProminentTimeDidMoveToWindow)
+        ((void (*)(id, SEL))gOrigProminentTimeDidMoveToWindow)(self, cmd);
+    AxsApplyLabelsInTimeHost((UIView *)self);
+}
+
+static void AxsProminentTimeLayoutSubviews(id self, SEL cmd) {
+    if (gOrigProminentTimeLayoutSubviews)
+        ((void (*)(id, SEL))gOrigProminentTimeLayoutSubviews)(self, cmd);
+    AxsApplyLabelsInTimeHost((UIView *)self);
+}
+
+static void AxsLockScreenDateDidMoveToWindow(id self, SEL cmd) {
+    if (gOrigLockScreenDateDidMoveToWindow)
+        ((void (*)(id, SEL))gOrigLockScreenDateDidMoveToWindow)(self, cmd);
+    AxsApplyLabelsInTimeHost((UIView *)self);
+}
+
+static void AxsLockScreenDateLayoutSubviews(id self, SEL cmd) {
+    if (gOrigLockScreenDateLayoutSubviews)
+        ((void (*)(id, SEL))gOrigLockScreenDateLayoutSubviews)(self, cmd);
+    AxsApplyLabelsInTimeHost((UIView *)self);
 }
 
 static void AxsAnimatingDidMoveToWindow(id self, SEL cmd) {
     if (gOrigAnimatingDidMoveToWindow)
         ((void (*)(id, SEL))gOrigAnimatingDidMoveToWindow)(self, cmd);
-    if ([self isKindOfClass:[UILabel class]]) AxsApplyCurrentFont((UILabel *)self);
+    UIView *view = (UIView *)self;
+    if (AxsIsSupportedClockLabel(view)) AxsApplyCurrentFont(view);
+}
+
+static BOOL gHostHookInstallDone;
+
+static void AxsInstallHostHook(const char *className, SEL selector,
+                               IMP replacement, IMP *original) {
+    Class cls = objc_getClass(className);
+    if (!cls || !class_getInstanceMethod(cls, selector)) {
+        NSLog(@"[BigTimeFont] host-hook-unavailable class=%s selector=%@",
+              className, NSStringFromSelector(selector));
+        return;
+    }
+    MSHookMessageEx(cls, selector, replacement, original);
+}
+
+static void AxsInstallTimeHostHooks(void) {
+    if (gHostHookInstallDone) return;
+    gHostHookInstallDone = YES;
+    AxsInstallHostHook("CSProminentTimeView", @selector(didMoveToWindow),
+                       (IMP)AxsProminentTimeDidMoveToWindow,
+                       &gOrigProminentTimeDidMoveToWindow);
+    AxsInstallHostHook("CSProminentTimeView", @selector(layoutSubviews),
+                       (IMP)AxsProminentTimeLayoutSubviews,
+                       &gOrigProminentTimeLayoutSubviews);
+    AxsInstallHostHook("SBFLockScreenDateView", @selector(didMoveToWindow),
+                       (IMP)AxsLockScreenDateDidMoveToWindow,
+                       &gOrigLockScreenDateDidMoveToWindow);
+    AxsInstallHostHook("SBFLockScreenDateView", @selector(layoutSubviews),
+                       (IMP)AxsLockScreenDateLayoutSubviews,
+                       &gOrigLockScreenDateLayoutSubviews);
 }
 
 static void AxsReloadTrackedLabels(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         CFPreferencesAppSynchronize((__bridge CFStringRef)kAppID);
-        for (UILabel *label in gClockLabels.allObjects) AxsApplyCurrentFont(label);
+        for (UIView *label in gClockLabels.allObjects) AxsApplyCurrentFont(label);
     });
 }
 
@@ -348,13 +460,15 @@ __attribute__((constructor)) static void AxsFontTweakInit(void) {
         MSHookMessageEx(animating, @selector(setText:), (IMP)AxsAnimatingLabelSetText,
                         &gOrigAnimatingSetText);
 
-    Class view = objc_getClass("UIView");
-    if (view && class_getInstanceMethod(view, @selector(didMoveToWindow)))
-        MSHookMessageEx(view, @selector(didMoveToWindow), (IMP)AxsViewDidMoveToWindow,
-                        &gOrigViewDidMoveToWindow);
+    AxsInstallTimeHostHooks();
     if (animating && class_getInstanceMethod(animating, @selector(didMoveToWindow)))
-        MSHookMessageEx(animating, @selector(didMoveToWindow), (IMP)AxsAnimatingDidMoveToWindow,
+        MSHookMessageEx(animating, @selector(didMoveToWindow),
+                        (IMP)AxsAnimatingDidMoveToWindow,
                         &gOrigAnimatingDidMoveToWindow);
+
+    NSLog(@"[BigTimeFont] loaded; UILabel=%@ _UIAnimatingLabel=%@ CSProminentTimeView=%@",
+          label ? @"yes" : @"no", animating ? @"yes" : @"no",
+          objc_getClass("CSProminentTimeView") ? @"yes" : @"no");
 
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                                     AxsReloadCallback,
