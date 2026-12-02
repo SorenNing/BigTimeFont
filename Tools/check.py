@@ -76,5 +76,6 @@ for rel in ("layout/Library/MobileSubstrate/DynamicLibraries/BigTimeFont.plist",
     else:
         entry = data.get("entry", {})
         require(entry.get("bundle") == "BigTimeFontPrefs" and
-                entry.get("detail") == "BTFRootListController", "incorrect settings registration")
+                entry.get("detail") == "BTFRootListController" and
+                entry.get("isController") is True, "incorrect settings registration")
 print("PASS: native-font source and regression assertions, strict plist parsing, manual CI, build rules, slider wiring, and standalone metadata")

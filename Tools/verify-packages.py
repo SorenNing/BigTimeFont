@@ -149,7 +149,7 @@ def verify_filters(root: Path, payload_prefix: Path) -> None:
     if not loader.is_file():
         fail(f"missing PreferenceLoader registration: {loader}")
     entry = plist(loader).get("entry", {})
-    if not isinstance(entry, dict) or entry.get("bundle") != "BigTimeFontPrefs" or entry.get("detail") != "BTFRootListController":
+    if not isinstance(entry, dict) or entry.get("bundle") != "BigTimeFontPrefs" or entry.get("detail") != "BTFRootListController" or entry.get("isController") is not True:
         fail(f"PreferenceLoader registration does not resolve BigTimeFontPrefs/BTFRootListController: {loader}")
 
 

@@ -1,6 +1,6 @@
 Package: com.ning.bigtimefont
 Name: BigTime Font
-Version: 0.1.0-1
+Version: 0.1.0-2
 Architecture: iphoneos-arm64e
 Description: 保留系统锁屏时间字体并直接调节字号及其支持的字体变化轴，不包含玻璃渲染。
 Maintainer: Ning <ning682@users.noreply.github.com>

@@ -6,6 +6,7 @@
     <dict>
         <key>bundle</key><string>BigTimeFontPrefs</string>
         <key>cell</key><string>PSLinkCell</string>
+        <key>isController</key><true/>
         <key>detail</key><string>BTFRootListController</string>
         <key>label</key><string>BigTime 字体</string>
     </dict>
